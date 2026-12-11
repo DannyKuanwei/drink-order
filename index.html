@@ -171,7 +171,7 @@
   <div class="card">
     <h2>📊 統計（給訂購人）</h2>
     <div class="tally">
-      <div><div class="n" id="totCups">0</div><div class="t">總杯數</div></div>
+      <div><div class="n" id="totCups">0</div><div class="t" id="totUnitLbl">總杯數</div></div>
       <div><div class="n" id="totMoney">$0</div><div class="t">總金額</div></div>
       <div><div class="n" id="totPeople">0</div><div class="t">訂購人數</div></div>
     </div>
@@ -184,6 +184,22 @@
     <p class="muted-note">勾「已收」記錄誰付了。金額為扣補助後的自付額。</p>
     <div id="payList"></div>
     <div id="paySummary" class="groupbanner" style="display:none;text-align:center;margin-top:8px"></div>
+    <button class="copybtn" id="copyPayBtn" style="margin-top:10px;width:100%;padding:10px">📋 複製收錢明細（貼到 LINE 群組）</button>
+  </div>
+
+  <!-- 團主管理：單團網址才出現 -->
+  <div class="card" id="manageCard" style="display:none">
+    <h2>🛠 團主管理（改品項・截止時間・結單） <button class="mini" id="mgToggle">展開</button></h2>
+    <div id="mgPanel" style="display:none">
+      <label class="field">品項（名稱＋價格）</label>
+      <div id="mgRows"></div>
+      <button class="mini" id="mgAdd" style="margin:8px 0 0">＋ 新增一項</button>
+      <label class="field">截止時間（到時間自動結單；空白＝不設）</label>
+      <input type="datetime-local" id="mgDeadline" />
+      <button class="submit" id="mgSave" style="margin-top:14px">💾 儲存修改</button>
+      <button class="mini" id="mgClose" style="margin-top:10px;width:100%;padding:10px"></button>
+      <p class="muted-note" style="margin:6px 0 0">改品項名稱或價格不會動到已經點好的訂單。</p>
+    </div>
   </div>
 
   <!-- 團主開團（放最下面，一般人不用碰）-->
@@ -544,6 +560,7 @@ function render(rows){
   // 統計
   const totFull=rows.reduce((s,r)=>s+(r.price||0)*qtyOf(r),0);
   $('totCups').textContent=totQty;
+  $('totUnitLbl').textContent='總'+unitWord()+'數';
   $('totMoney').textContent='$'+totFull;
   $('totPeople').textContent=new Set(rows.map(r=>r.person)).size;
   // 補助統計
@@ -575,6 +592,7 @@ function render(rows){
 // 💰 收錢清單：依人加總自付額，可勾「已收」（整批標記該人所有訂單）
 function renderPay(rows){
   const card=$('payCard'), listEl=$('payList'), sumEl=$('paySummary');
+  lastPayRows=rows;
   if(rows.length===0){ card.style.display='none'; return; }
   card.style.display='';
   const byPerson={};
@@ -619,11 +637,11 @@ function copyForShop(shop, list){
     const g=groups[item];
     const sub=g.order.reduce((s,o)=>s+g.agg[o],0);
     const sublines=g.order.map(o=>`・${o?o+' ':''}×${g.agg[o]}`);
-    return `${item}（小計 ${sub} 杯）\n`+sublines.join('\n');
+    return `${item}（小計 ${sub} ${unitWord()}）\n`+sublines.join('\n');
   });
   const cups=list.reduce((s,r)=>s+qtyOf(r),0), money=list.reduce((s,r)=>s+(r.price||0)*qtyOf(r),0);
   const phone=(shopOf(SHOPS.find(s=>s.name===shop)?.id)||{}).phone;
-  const text = `【${shop}】${BATCH} 訂單\n\n`+blocks.join('\n\n')+`\n———\n共 ${cups} 杯，金額約 $${money}`+(phone?`\n店家電話：${phone}`:'');
+  const text = `【${shop}】${BATCH} 訂單\n\n`+blocks.join('\n\n')+`\n———\n共 ${cups} ${unitWord()}，金額約 $${money}`+(phone?`\n店家電話：${phone}`:'');
   navigator.clipboard.writeText(text).then(()=>toast('✓ 已複製，可貼給店家'),()=>{ prompt('複製這段給店家：', text); });
 }
 
@@ -680,6 +698,11 @@ $('lastBtn').onclick = () => {
 };
 
 // ── 多團：載入 / 選團 / 套用 ──
+function unitWord(){ return (session && session.mode==='custom' && (session.category||'飲料')==='食物') ? '份' : '杯'; }
+// 截止時間存在 allowed_items（自訂菜單模式不使用這欄）：['deadline:ISO']
+function deadlineOf(s){ const t=(s&&s.allowed_items||[]).find(x=>String(x).startsWith('deadline:')); if(!t) return null; const d=new Date(t.slice(9)); return isNaN(d)?null:d; }
+function hhmm(d){ return d.toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}); }
+let deadlineTimer=null;
 function teamLabel(s){ return s.mode==='custom' ? (s.title||'自訂菜單') : s.shop; }
 function renderTeamPicker(){
   const wrap=$('teamPickerWrap'), el=$('teamPicker');
@@ -713,7 +736,15 @@ function applySession(){
     $('sizeWrap').style.display = 'none';                    // 容量已併在品項，不另選
     const subTxt = session.subsidy>0 ? `　・　公司每份補助 $${session.subsidy}，超過自付` : '';
     $('groupBanner').style.display='';
-    $('groupBanner').innerHTML = `${isDrink?'🥤':'🍱'} <b>${session.title||'自訂菜單'}</b>${subTxt}`;
+    const dl=deadlineOf(session);
+    const dlTxt = dl ? `<div style="font-size:13px;margin-top:4px">⏰ ${hhmm(dl)} 截止</div>` : '';
+    $('groupBanner').innerHTML = `${isDrink?'🥤':'🍱'} <b>${session.title||'自訂菜單'}</b>${subTxt}${dlTxt}`;
+    if(deadlineTimer){ clearTimeout(deadlineTimer); deadlineTimer=null; }
+    if(dl && !session.closed){
+      const ms=dl-Date.now();
+      if(ms<=0){ session.closed=true; sb.from('drink_sessions').update({closed:true}).eq('id',session.id).then(()=>{}); }
+      else if(ms<2147483647){ deadlineTimer=setTimeout(()=>loadSessions(), ms+500); }
+    }
   } else {
     const shop = shopByName(session.shop);
     if(shop && sel.shop!==shop.id){ sel.shop=shop.id; sel.item=null; }
@@ -737,7 +768,7 @@ function applySession(){
         `</div>`+
       `</div>`+ allowLine;
   }
-  renderShops(); buildItems(); updateSubmit(); updateLastBtn();
+  renderShops(); buildItems(); updateSubmit(); updateLastBtn(); renderManage();
   if(session.closed){ $('orderBody').style.display='none'; $('closedMsg').style.display=''; }
   load();
 }
@@ -770,6 +801,69 @@ async function loadSessions(){
   renderTeamPicker(); renderLeaderTeams(); applySession();
 }
 
+// ── 🛠 團主管理（單團網址）──
+let mg=null;
+function renderManage(){
+  const card=$('manageCard');
+  if(!(TEAM_ID && session && session.mode==='custom')){ card.style.display='none'; return; }
+  card.style.display='';
+  $('mgClose').textContent = session.closed ? '↺ 重新開單（讓大家繼續點）' : '🔒 現在結單';
+  if($('mgPanel').style.display==='none') mg=null;
+}
+function fillManage(){
+  mg=(session.custom_items||[]).map(c=>({...c}));
+  const dl=deadlineOf(session);
+  if(dl){ const z=new Date(dl.getTime()-dl.getTimezoneOffset()*60000); $('mgDeadline').value=z.toISOString().slice(0,16); } else $('mgDeadline').value='';
+  drawMgRows();
+}
+function drawMgRows(){
+  const el=$('mgRows'); el.innerHTML='';
+  mg.forEach((it,idx)=>{
+    const row=document.createElement('div'); row.style.cssText='display:flex;gap:6px;margin-top:6px;align-items:center';
+    const nm=document.createElement('input'); nm.type='text'; nm.value=it.name||''; nm.placeholder='品名'; nm.style.flex='1';
+    nm.oninput=()=>{ mg[idx].name=nm.value; };
+    const pr=document.createElement('input'); pr.type='number'; pr.min='0'; pr.value=it.price||0; pr.style.width='80px'; pr.inputMode='numeric';
+    pr.oninput=()=>{ mg[idx].price=parseInt(pr.value||'0',10)||0; };
+    const rm=document.createElement('button'); rm.className='mini'; rm.textContent='✕'; rm.title='刪除這項';
+    rm.onclick=()=>{ mg.splice(idx,1); drawMgRows(); };
+    row.append(nm,pr,rm); el.appendChild(row);
+  });
+}
+$('mgToggle').onclick=()=>{ const p=$('mgPanel'), show=p.style.display==='none'; p.style.display=show?'':'none'; $('mgToggle').textContent=show?'收合':'展開'; if(show) fillManage(); };
+$('mgAdd').onclick=()=>{ mg.push({name:'',price:0,photo:null}); drawMgRows(); };
+$('mgSave').onclick=async()=>{
+  const items=mg.filter(c=>c.name&&c.name.trim()).map(c=>({name:c.name.trim(), price:c.price||0, photo:c.photo||null}));
+  if(items.length===0){ toast('至少要留一個品項'); return; }
+  const v=$('mgDeadline').value; const allowed = v ? ['deadline:'+new Date(v).toISOString()] : [];
+  const upd={ custom_items:items, allowed_items:allowed };
+  if(v && new Date(v)>new Date() && session.closed){ upd.closed=false; }
+  const { error } = await sb.from('drink_sessions').update(upd).eq('id',session.id);
+  if(error){ toast('儲存失敗：'+error.message); return; }
+  toast('✓ 已儲存，大家畫面會更新'); $('mgPanel').style.display='none'; $('mgToggle').textContent='展開'; await loadSessions();
+};
+$('mgClose').onclick=async()=>{
+  const reopen=session.closed;
+  const upd={ closed:!reopen };
+  if(reopen && deadlineOf(session) && deadlineOf(session)<=new Date()) upd.allowed_items=[];   // 重新開單時清掉已過的截止時間，免得馬上又被關
+  const { error } = await sb.from('drink_sessions').update(upd).eq('id',session.id);
+  if(error){ toast('失敗：'+error.message); return; }
+  toast(reopen?'已重新開單':'已結單'); await loadSessions();
+};
+// 📋 收錢明細文字
+let lastPayRows=[];
+$('copyPayBtn').onclick=()=>{
+  const by={}; lastPayRows.forEach(r=>{ (by[r.person]=by[r.person]||[]).push(r); });
+  let owed=0, got=0; const lines=[];
+  Object.entries(by).forEach(([person,list])=>{
+    const amt=list.reduce((s,r)=>s+selfPay(r.price||0, r.subsidy||0)*qtyOf(r),0);
+    const paid=list.every(r=>r.paid); owed+=amt; if(paid) got+=amt;
+    const items=list.map(r=>r.item.replace(/＋.*$/,'')+(qtyOf(r)>1?'×'+qtyOf(r):'')).join('、');
+    lines.push(`${paid?'✅':'⬜'} ${person}　$${amt}（${items}）`);
+  });
+  const title = session ? teamLabel(session) : '訂單';
+  const text=`【${title}】收錢明細\n`+lines.join('\n')+`\n———\n應收 $${owed}｜已收 $${got}｜還差 $${owed-got}`;
+  navigator.clipboard.writeText(text).then(()=>toast('✓ 已複製，可貼到群組'),()=>prompt('複製這段：',text));
+};
 // ── 團主面板（可開多個團）──
 const leader = { mode:'custom', shopName:SHOPS[0].name, allowed:new Set(), subsidy:0, title:'', custom:[], category:'飲料' };
 $('leaderToggle').onclick = ()=>{
